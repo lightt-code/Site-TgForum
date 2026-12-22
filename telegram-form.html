@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Заявка с сайта в Telegram</title>
+
+<!--
+  Что поменять перед запуском (две константы в <script> внизу):
+  1. WORKER_URL: адрес твоей функции после `wrangler deploy`
+  2. TURNSTILE_SITEKEY: публичный ключ капчи Cloudflare Turnstile (можно оставить пустым, тогда капчи не будет)
+
+  ВАЖНО: токена бота на этой странице НЕТ и быть не должно.
+  Он хранится только в секретах функции (см. worker.js).
+-->
+
+<style>
+:root{
+  --ink:#16132a; --paper:#f6f3ff; --card:#fff; --muted:#6d6785;
+  --violet:#6a4c93; --coral:#ff6a5c; --ok:#1fb36b; --bad:#d92d20;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100svh;background:
+  radial-gradient(900px 500px at 85% -10%,#ffd6c7 0,transparent 60%),
+  radial-gradient(700px 500px at -10% 110%,#cfe3ff 0,transparent 60%),var(--paper);
+  color:var(--ink);display:grid;place-items:center;padding:1.25rem;-webkit-font-smoothing:antialiased}
+.card{width:min(100%,440px);background:var(--card);border-radius:28px;padding:2rem 1.6rem 1.8rem;
+  box-shadow:0 24px 60px rgba(40,20,90,.14),0 2px 6px rgba(0,0,0,.05)}
+h1{font-size:1.7rem;letter-spacing:-.02em;line-height:1.1}
+.sub{margin-top:.5rem;color:var(--muted);font-size:.98rem}
+form{margin-top:1.5rem;display:grid;gap:1rem}
+label{display:grid;gap:.4rem;font-weight:600;font-size:.92rem}
+input,textarea{font:inherit;font-weight:400;padding:.85rem 1rem;border-radius:14px;border:1.5px solid #e4e0f0;background:#faf9ff;color:var(--ink);transition:border-color .15s,box-shadow .15s}
+input:focus-visible,textarea:focus-visible{outline:none;border-color:var(--violet);box-shadow:0 0 0 4px rgba(106,76,147,.16)}
+textarea{min-height:96px;resize:vertical}
+button{font:inherit;font-weight:700;padding:.95rem 1rem;border:0;border-radius:16px;cursor:pointer;color:#fff;
+  background:linear-gradient(135deg,var(--coral),#ff3d8b);box-shadow:0 10px 24px rgba(255,61,139,.3);transition:transform .12s,opacity .12s}
+button:hover{transform:translateY(-1px)}
+button:active{transform:translateY(0)}
+button:disabled{opacity:.6;cursor:progress;transform:none}
+button:focus-visible{outline:3px solid var(--violet);outline-offset:3px}
+.status{min-height:1.4em;font-size:.95rem;font-weight:600}
+.status.ok{color:var(--ok)}.status.err{color:var(--bad)}
+/* поле-ловушка для ботов: людям не видно, роботы его заполняют */
+.hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>Оставьте заявку</h1>
+  <p class="sub">Мы получим её сразу и свяжемся с вами.</p>
+
+  <form id="lead" novalidate>
+    <label>Имя
+      <input name="name" autocomplete="name" required maxlength="80" placeholder="Как к вам обращаться">
+    </label>
+    <label>Телефон или Telegram
+      <input name="contact" autocomplete="tel" required maxlength="80" placeholder="+7 ... или @username">
+    </label>
+    <label>Сообщение
+      <textarea name="message" maxlength="1000" placeholder="Коротко опишите задачу"></textarea>
+    </label>
+
+    <!-- ловушка для спам-ботов -->
+    <div class="hp" aria-hidden="true">
+      <label>Сайт <input name="website" tabindex="-1" autocomplete="off"></label>
+    </div>
+
+    <!-- капча Cloudflare Turnstile (подключается, если указан TURNSTILE_SITEKEY) -->
+    <div id="captcha"></div>
+
+    <button type="submit">Отправить</button>
+    <p class="status" id="status" role="status" aria-live="polite"></p>
+  </form>
+</main>
+
+<script>
+/* ===== настройки ===== */
+const WORKER_URL = "https://telegram-leads.YOUR-SUBDOMAIN.workers.dev"; // адрес функции
+const TURNSTILE_SITEKEY = ""; // публичный ключ Turnstile; пусто = без капчи
+
+/* ===== капча (по желанию) ===== */
+if (TURNSTILE_SITEKEY) {
+  const s = document.createElement("script");
+  s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js";
+  s.async = true; s.defer = true;
+  document.head.appendChild(s);
+  const box = document.getElementById("captcha");
+  box.className = "cf-turnstile";
+  box.dataset.sitekey = TURNSTILE_SITEKEY;
+}
+
+/* ===== отправка ===== */
+const form = document.getElementById("lead");
+const statusEl = document.getElementById("status");
+const btn = form.querySelector("button");
+
+function setStatus(text, kind) {
+  statusEl.textContent = text;
+  statusEl.className = "status" + (kind ? " " + kind : "");
+}
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const data = Object.fromEntries(new FormData(form));
+  data.name = (data.name || "").trim();
+  data.contact = (data.contact || "").trim();
+
+  if (!data.name || !data.contact) {
+    setStatus("Заполните имя и контакт для связи.", "err");
+    return;
+  }
+
+  btn.disabled = true;
+  setStatus("Отправляем…");
+  try {
+    const res = await fetch(WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data)
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) throw new Error(out.error || "Не удалось отправить");
+    form.reset();
+    if (window.turnstile) window.turnstile.reset();
+    setStatus("Готово! Заявка отправлена.", "ok");
+  } catch (err) {
+    setStatus("Ошибка: " + err.message + ". Попробуйте ещё раз.", "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

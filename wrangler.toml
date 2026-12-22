@@ -1,0 +1,7 @@
+# Конфиг Cloudflare Workers для функции приёма заявок.
+# Секреты (BOT_TOKEN, CHAT_ID и др.) сюда НЕ записываем:
+# их добавляют командой `wrangler secret put ИМЯ`.
+
+name = "telegram-leads"
+main = "worker.js"
+compatibility_date = "2025-01-01"
